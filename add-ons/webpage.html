@@ -1,0 +1,266 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JSON App Client</title>
+  <style>
+    :root { --bg:#0f172a; --card:#111827; --muted:#94a3b8; --text:#e5e7eb; --border:#1f2937; }
+    * { box-sizing: border-box; }
+    /* Keep the page fixed; only cards scroll */
+    html, body { height: 100%; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, "Noto Sans";
+      background: radial-gradient(1200px 800px at 20% -10%, #172554 0, rgba(23,37,84,0) 60%), var(--bg); color: var(--text);
+      overflow: hidden; /* prevent the page from scrolling */
+    }
+
+    /* Full-viewport grid, cards sized by the grid, never taller than viewport */
+    .grid {
+      height: 100svh; /* use small viewport height to avoid mobile browser UI jumps */
+      padding: 16px; display: grid; gap: 16px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(0, 1fr)); /* minmax(0,1fr) ensures children can scroll */
+    }
+    @media (max-width: 900px) {
+      /* Still lock to viewport; stack into 4 equal rows that each fill a quarter of the screen */
+      .grid { grid-template-columns: 1fr; grid-template-rows: repeat(4, minmax(0, 1fr)); }
+    }
+
+    .card {
+      background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex; flex-direction: column; min-height: 0; /* allow inner scroll areas */
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.03);
+      overflow: hidden; /* clamp any overspill chrome */
+    }
+    .card h2 { margin: 0 0 10px; font-size: 18px; color: #c7d2fe; letter-spacing: .2px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    label { font-size: 12px; color: var(--muted); }
+    input[type="text"], textarea {
+      width: 100%; border: 1px solid var(--border); background: #0b1220; color: var(--text);
+      border-radius: 10px; padding: 10px 12px; resize: vertical; min-height: 44px;
+      outline: none; box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
+    }
+    textarea { min-height: 110px; }
+    .actions { margin-top: 10px; display: flex; gap: 10px; }
+    button {
+      border: 1px solid var(--border); background: #111827; color: var(--text);
+      padding: 10px 14px; border-radius: 10px; cursor: pointer; transition: transform .05s ease;
+    }
+    button.primary { background: #1d4ed8; border-color: #1d4ed8; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    button:active { transform: translateY(1px); }
+
+    /* The scrollable area inside each card */
+    .box-content {
+      flex: 1;
+      overflow: auto;             /* enable both horizontal and vertical scrolling */
+      -webkit-overflow-scrolling: touch;
+      background: #0b1220; border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; white-space: normal; min-height: 0;
+      scrollbar-gutter: stable both-edges;
+    }
+    /* Make wide content actually overflow horizontally */
+    .scroll-inner {               /* wrapper placed by renderMarkdown() */
+      width: max-content;         /* grow to natural width */
+      min-width: 100%;            /* but never narrower than the card */
+    }
+
+    /* --- Markdown/table styling inside box-content --- */
+    .box-content h1, .box-content h2, .box-content h3 { margin: 0.2rem 0 0.6rem; }
+    .box-content p { margin: 0.4rem 0; line-height: 1.35; }
+    .box-content strong { font-weight: 700; }
+    .box-content code { background: #111827; padding: 0.1rem 0.3rem; border-radius: 6px; }
+    .box-content pre { background: #111827; padding: 0.6rem; border-radius: 10px; overflow: visible; }
+    .box-content a { color: #93c5fd; }
+
+    .box-content table {
+      border-collapse: collapse;
+      margin: 0.4rem 0;
+      font-size: 14px;
+      /* ensure tables contribute to horizontal overflow when wide */
+      display: block; width: max-content; min-width: 100%;
+    }
+    .box-content th, .box-content td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      vertical-align: top;
+      background: #0b1220;
+    }
+    .box-content th {
+      text-align: left;
+      background: #0f1a2e;
+      position: sticky; top: 0;
+      z-index: 1;
+    }
+    .box-content tr:nth-child(even) td { background: #0d1526; }
+    .kvs { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #d1d5db; }
+    .footer { margin-top: 6px; color: var(--muted); font-size: 11px; }
+
+    /* Raw JSON should also be horizontally scrollable */
+    #raw { overflow: auto; }
+  </style>
+
+  <!-- Markdown renderer + sanitizer (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.9/dist/purify.min.js"></script>
+</head>
+<body>
+  <div class="grid">
+    <!-- Box 1: Inputs -->
+    <section class="card">
+      <h2>Request</h2>
+      <div class="field">
+        <label for="endpoint">Endpoint <span class="muted">(defaults to http://localhost:3000/process)</span></label>
+        <input id="endpoint" type="text" placeholder="http://localhost:3000/process" />
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <div class="field">
+          <label for="prompt">prompt</label>
+          <textarea id="prompt" placeholder='Find arXiv papers about "attention is all you need" using the tool.'></textarea>
+        </div>
+        <div class="field">
+          <label for="my_text">my abstract</label>
+          <textarea id="my_text" placeholder="Insert your current working abstract"></textarea>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="send" class="primary">Send</button>
+        <button id="clear">Clear</button>
+      </div>
+      <div class="footer">Sends a JSON POST: <span class="kvs">{ prompt, my_text }</span></div>
+    </section>
+
+    <!-- Box 2: arXiv response (Markdown → HTML) -->
+    <section class="card">
+      <h2>arXiv Response</h2>
+      <div id="arxiv" class="box-content" aria-live="polite">—</div>
+    </section>
+
+    <!-- Box 3: raw JSON / errors -->
+    <section class="card">
+      <h2>Raw JSON / Errors</h2>
+      <div id="raw" class="box-content" aria-live="polite" style="white-space: pre; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;">—</div>
+    </section>
+
+    <!-- Box 4: validation agent response (also supports Markdown) -->
+    <section class="card">
+      <h2>Validation Response</h2>
+      <div id="validation" class="box-content" aria-live="polite">—</div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const endpointEl = $("endpoint");
+    const promptEl = $("prompt");
+    const myTextEl = $("my_text");
+    const sendBtn = $("send");
+    const clearBtn = $("clear");
+    const arxivEl = $("arxiv");
+    const validationEl = $("validation");
+    const rawEl = $("raw");
+
+    // Defaults
+    endpointEl.value = "http://localhost:3000/process";
+    promptEl.value = 'Find arXiv papers about "attention is all you need" using the tool.';
+    myTextEl.value = "In this paper, a tool for detecting LLM AI text generation is developed based on the Transformer model, aiming to improve the accuracy of AI text generation detection and provide reference for subsequent research. Firstly the text is Unicode normalised, converted to lowercase form, characters other than non-alphabetic characters and punctuation marks are removed by regular expressions, spaces are added around punctuation marks, first and last spaces are removed, consecutive ellipses are replaced with single spaces and the text is connected using the specified delimiter. Next remove non-alphabetic characters and extra whitespace characters, replace multiple consecutive whitespace characters with a single space and again convert to lowercase form. The deep learning model combines layers such as LSTM, Transformer and CNN for text classification or sequence labelling tasks. The training and validation sets show that the model loss decreases from 0.127 to 0.005 and accuracy increases from 94.96 to 99.8, indicating that the model has good detection and classification ability for AI generated text. The test set confusion matrix and accuracy show that the model has 99% prediction accuracy for AI-generated text, with a precision of 0.99, a recall of 1, and an f1 score of 0.99, achieving a very high classification accuracy. Looking forward, it has the prospect of wide application in the field of AI text detection";
+
+    function setLoading(isLoading) {
+      sendBtn.disabled = isLoading;
+      sendBtn.textContent = isLoading ? "Sending…" : "Send";
+    }
+
+    function showText(el, text) {
+      el.textContent = text == null || String(text).trim() === "" ? "—" : String(text);
+    }
+
+    // Wrap markdown HTML in a width-expanding div so horizontal scroll engages
+    function renderMarkdown(el, md) {
+      if (!md || !md.trim()) { el.textContent = "—"; return; }
+      try {
+        const html = marked.parse(md, { mangle: false, headerIds: false });
+        const safe = DOMPurify.sanitize(html);
+        el.innerHTML = `<div class="scroll-inner">${safe}</div>`;
+      } catch (e) {
+        el.textContent = md; // fallback
+      }
+    }
+
+    async function sendRequest() {
+      setLoading(true);
+      renderMarkdown(arxivEl, "_Loading…_");
+      renderMarkdown(validationEl, "_Loading…_");
+      showText(rawEl, "Waiting for response…");
+
+      const url = (endpointEl.value || "").trim() || "http://localhost:3000/process";
+      const body = { prompt: promptEl.value || "", my_text: myTextEl.value || "" };
+
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          mode: "cors",
+          credentials: "omit",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+
+        const isJson = res.headers.get("content-type")?.includes("application/json");
+        const data = isJson ? await res.json() : await res.text();
+
+        if (!res.ok) {
+          const msg = typeof data === "object" && data?.error ? data.error : (typeof data === "string" ? data : "Unknown error");
+          renderMarkdown(arxivEl, "");
+          renderMarkdown(validationEl, "");
+          showText(rawEl, JSON.stringify({ http_status: res.status, error: msg }, null, 2));
+          return;
+        }
+
+        // Expected: { arxiv_response: string, validation_response: string }
+        if (typeof data === "object") {
+          renderMarkdown(arxivEl, data.arxiv_response ?? "");
+          renderMarkdown(validationEl, data.validation_response ?? "");
+          showText(rawEl, JSON.stringify(data, null, 2));
+        } else {
+          renderMarkdown(arxivEl, "");
+          renderMarkdown(validationEl, "");
+          showText(rawEl, JSON.stringify({ warning: "Non-JSON response", body: data }, null, 2));
+        }
+      } catch (err) {
+        renderMarkdown(arxivEl, "");
+        renderMarkdown(validationEl, "");
+        showText(rawEl, JSON.stringify({ network_error: String(err) }, null, 2));
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    sendBtn.addEventListener("click", sendRequest);
+    clearBtn.addEventListener("click", () => {
+      promptEl.value = "";
+      myTextEl.value = "";
+      renderMarkdown(arxivEl, "");
+      renderMarkdown(validationEl, "");
+      showText(rawEl, "—");
+      promptEl.focus();
+    });
+
+    // Submit on Ctrl/Cmd+Enter
+    [promptEl, myTextEl].forEach(el => {
+      el.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          sendRequest();
+        }
+      });
+    });
+  </script>
+</body>
+</html>
+
